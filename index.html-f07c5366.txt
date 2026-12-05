@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ضغط الملفات | File Compressor</title>
+<style>
+:root{--bg:#0f1220;--card:#181c30;--fg:#e8eaf6;--mut:#8a90b0;--ac:#5b8cff;--ok:#3ecf8e;--bad:#ff6b6b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,"Segoe UI",Tahoma,sans-serif;min-height:100vh;display:flex;justify-content:center;padding:24px}
+main{width:100%;max-width:760px}
+h1{margin:0 0 4px;font-size:1.8rem}
+p.sub{color:var(--mut);margin:0 0 20px}
+#drop{border:2px dashed var(--mut);border-radius:14px;padding:40px 16px;text-align:center;cursor:pointer;background:var(--card);transition:.15s}
+#drop.over{border-color:var(--ac);background:#1d2340}
+#drop b{color:var(--ac)}
+.row{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0;align-items:center}
+select,button{font:inherit;border-radius:8px;border:1px solid #2c3253;background:var(--card);color:var(--fg);padding:8px 12px}
+button.p{background:var(--ac);border-color:var(--ac);color:#fff;cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}
+table{width:100%;border-collapse:collapse;background:var(--card);border-radius:10px;overflow:hidden}
+th,td{padding:10px;text-align:start;border-bottom:1px solid #252a47;font-size:.92rem;word-break:break-all}
+th{color:var(--mut);font-weight:600}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+a.dl{color:var(--ac);text-decoration:none}
+footer{margin-top:24px;color:var(--mut);font-size:.85rem}
+progress{width:100%}
+</style>
+</head>
+<body>
+<main>
+<h1>🗜️ ضغط الملفات</h1>
+<p class="sub">اسحب أي نوع ملف. الضغط بيتم جوه المتصفح عندك، ومفيش حاجة بتترفع لأي سيرفر.</p>
+<div id="drop"><b>اضغط هنا</b> أو اسحب الملفات وسيبها هنا<input id="inp" type="file" multiple hidden></div>
+<div class="row">
+  <label>الصيغة:
+    <select id="fmt">
+      <option value="gzip">GZIP (.gz) لكل ملف</option>
+      <option value="deflate">Deflate (.deflate) لكل ملف</option>
+      <option value="zip">ZIP واحد لكل الملفات</option>
+      <option value="ungzip">فك ضغط GZIP (.gz)</option>
+    </select>
+  </label>
+  <button id="go" class="p" disabled>ابدأ</button>
+  <button id="clr" disabled>مسح</button>
+</div>
+<progress id="pg" value="0" max="1" hidden></progress>
+<table id="tbl" hidden><thead><tr><th>الملف</th><th>الأصلي</th><th>بعد الضغط</th><th>النسبة</th><th></th></tr></thead><tbody></tbody></table>
+<footer>ملحوظة: الملفات المضغوطة أصلاً (JPG, MP4, ZIP...) مش هتصغر كتير. الأداء بيعتمد على ذاكرة جهازك.</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let files=[];
+const drop=$('drop'),inp=$('inp'),go=$('go'),clr=$('clr'),tb=$('tbl').querySelector('tbody');
+const fmtSize=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/1048576).toFixed(2)+' MB':(n/1073741824).toFixed(2)+' GB';
+drop.onclick=()=>inp.click();
+inp.onchange=()=>add(inp.files);
+['dragenter','dragover'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add('over')}));
+['dragleave','drop'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.remove('over')}));
+drop.addEventListener('drop',ev=>add(ev.dataTransfer.files));
+function add(l){files=files.concat([...l]);go.disabled=clr.disabled=!files.length;drop.innerHTML='<b>'+files.length+'</b> ملف جاهز ('+fmtSize(files.reduce((a,f)=>a+f.size,0))+')';}
+clr.onclick=()=>{files=[];tb.innerHTML='';$('tbl').hidden=true;go.disabled=clr.disabled=true;drop.innerHTML='<b>اضغط هنا</b> أو اسحب الملفات وسيبها هنا';inp.value=''};
+async function pipe(blob,kind,make){
+  const s=blob.stream().pipeThrough(new make(kind));
+  return await new Response(s).blob();
+}
+const comp=(b,k)=>pipe(b,k,CompressionStream);
+const decomp=(b,k)=>pipe(b,k,DecompressionStream);
+const crcT=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+async function crc32(blob){let c=~0;const r=blob.stream().getReader();for(;;){const{done,value}=await r.read();if(done)break;for(let i=0;i<value.length;i++)c=crcT[(c^value[i])&255]^(c>>>8)}return(~c)>>>0}
+async function makeZip(fs){
+  const parts=[],cd=[];let off=0;const enc=new TextEncoder();
+  for(const f of fs){
+    const name=enc.encode(f.name);
+    const raw=await comp(f,'deflate-raw');
+    const crc=await crc32(f);
+    const useStore=raw.size>=f.size;
+    const data=useStore?f:raw,method=useStore?0:8;
+    if(f.size>0xFFFFFFFE)throw new Error('ملف أكبر من 4GB مش مدعوم في ZIP هنا: '+f.name);
+    const h=new DataView(new ArrayBuffer(30));
+    h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(6,0x0800,true);h.setUint16(8,method,true);
+    h.setUint32(14,crc,true);h.setUint32(18,data.size,true);h.setUint32(22,f.size,true);h.setUint16(26,name.length,true);
+    parts.push(h.buffer,name,data);
+    const c=new DataView(new ArrayBuffer(46));
+    c.setUint32(0,0x02014b50,true);c.setUint16(4,20,true);c.setUint16(6,20,true);c.setUint16(8,0x0800,true);c.setUint16(10,method,true);
+    c.setUint32(16,crc,true);c.setUint32(20,data.size,true);c.setUint32(24,f.size,true);c.setUint16(28,name.length,true);c.setUint32(42,off,true);
+    cd.push(c.buffer,name);
+    off+=30+name.length+data.size;
+  }
+  let cdSize=0;cd.forEach(p=>cdSize+=p.byteLength);
+  const e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,fs.length,true);e.setUint16(10,fs.length,true);e.setUint32(12,cdSize,true);e.setUint32(16,off,true);
+  return new Blob([...parts,...cd,e.buffer],{type:'application/zip'});
+}
+function row(name,a,b,url,dlname,err){
+  const tr=document.createElement('tr');
+  const cell=t=>{const td=document.createElement('td');td.textContent=t;tr.appendChild(td);return td};
+  cell(name);cell(fmtSize(a));
+  if(err){const td=cell(err);td.colSpan=3;td.className='bad'}
+  else{cell(fmtSize(b));const r=((1-b/(a||1))*100);const td=cell((a?r.toFixed(1):'0')+'%');td.className=r>0?'ok':'bad';
+    const d=document.createElement('td'),l=document.createElement('a');l.className='dl';l.href=url;l.download=dlname;l.textContent='تحميل';d.appendChild(l);tr.appendChild(d)}
+  tb.appendChild(tr);
+}
+go.onclick=async()=>{
+  const k=$('fmt').value;go.disabled=true;tb.innerHTML='';$('tbl').hidden=false;const pg=$('pg');pg.hidden=false;pg.value=0;
+  if(!('CompressionStream' in window)){row('-',0,0,'','','المتصفح ده مش بيدعم CompressionStream. جرب Chrome/Edge/Firefox/Safari حديث.');pg.hidden=true;go.disabled=false;return}
+  try{
+    if(k==='zip'){
+      const z=await makeZip(files);const tot=files.reduce((a,f)=>a+f.size,0);
+      row('archive.zip ('+files.length+' ملف)',tot,z.size,URL.createObjectURL(z),'archive.zip');
+    }else{
+      let i=0;
+      for(const f of files){
+        try{
+          if(k==='ungzip'){
+            const o=await decomp(f,'gzip');row(f.name,f.size,o.size,URL.createObjectURL(o),f.name.replace(/\.gz$/i,'')||'out');
+          }else{
+            const o=await comp(f,k);const ext=k==='gzip'?'.gz':'.deflate';
+            row(f.name,f.size,o.size,URL.createObjectURL(o),f.name+ext);
+          }
+        }catch(e){row(f.name,f.size,0,'','',k==='ungzip'?'مش ملف GZIP صالح':'فشل: '+e.message)}
+        pg.value=++i/files.length;
+      }
+    }
+  }catch(e){row('-',0,0,'','','خطأ: '+e.message)}
+  pg.hidden=true;go.disabled=false;
+};
+</script>
+</body>
+</html>
